@@ -1,0 +1,611 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Global Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'smpnduadarmaraja@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNumRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isOptNumRange(data, key, minVal, maxVal) {
+      return !(key in data) || isNumRange(data[key], minVal, maxVal);
+    }
+
+    function isBoundedList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
+    }
+
+    function isSafeImageData(val) {
+      return val is string && val.size() <= 200000 && (
+        val == '' ||
+        val.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64']
+      );
+    }
+
+    function isSafeDocumentData(val) {
+      return val is string && val.size() <= 280000 && (
+        val == '' ||
+        val.split(',')[0] in [
+          'data:image/jpeg;base64',
+          'data:image/png;base64',
+          'data:image/webp;base64',
+          'data:application/pdf;base64'
+        ]
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidSchoolConfig(data) {
+      return data.keys().hasAll([
+        'schoolName', 'npsn', 'educationLevel', 'academicYear', 'regPrefix',
+        'primaryColor', 'accentColor', 'registrationOpen', 'announcementPublished',
+        'totalQuota', 'pathways', 'classes', 'schedules', 'requirements',
+        'documentTypes', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'schoolName', 'npsn', 'educationLevel', 'accreditation', 'tagline',
+        'description', 'address', 'city', 'province', 'postalCode', 'website',
+        'email', 'phone', 'whatsapp', 'serviceHours', 'principalName', 'principalNip',
+        'committeeChairName', 'committeeChairNip', 'logoData', 'primaryColor',
+        'accentColor', 'academicYear', 'regPrefix', 'registrationOpen',
+        'announcementPublished', 'announcementMessage', 'totalQuota',
+        'pathways', 'classes', 'schedules', 'requirements', 'documentTypes', 'updatedAt'
+      ]) &&
+      isStr(data.schoolName, 2, 140) &&
+      isStr(data.npsn, 1, 20) &&
+      data.educationLevel in ['SD', 'MI', 'SMP', 'MTs', 'SMA', 'MA', 'SMK'] &&
+      isOptStr(data, 'accreditation', 30) &&
+      isOptStr(data, 'tagline', 220) &&
+      isOptStr(data, 'description', 1200) &&
+      isOptStr(data, 'address', 300) &&
+      isOptStr(data, 'city', 100) &&
+      isOptStr(data, 'province', 100) &&
+      isOptStr(data, 'postalCode', 15) &&
+      isOptStr(data, 'website', 200) &&
+      isOptStr(data, 'email', 150) &&
+      isOptStr(data, 'phone', 40) &&
+      isOptStr(data, 'whatsapp', 40) &&
+      isOptStr(data, 'serviceHours', 120) &&
+      isOptStr(data, 'principalName', 120) &&
+      isOptStr(data, 'principalNip', 40) &&
+      isOptStr(data, 'committeeChairName', 120) &&
+      isOptStr(data, 'committeeChairNip', 40) &&
+      (!('logoData' in data) || isSafeImageData(data.logoData)) &&
+      isStr(data.primaryColor, 7, 7) && data.primaryColor.matches('^#[0-9a-fA-F]{6}$') &&
+      isStr(data.accentColor, 7, 7) && data.accentColor.matches('^#[0-9a-fA-F]{6}$') &&
+      isStr(data.academicYear, 4, 20) &&
+      isStr(data.regPrefix, 2, 20) && data.regPrefix.matches('^[A-Z0-9\\-]+$') &&
+      data.registrationOpen is bool &&
+      data.announcementPublished is bool &&
+      isOptStr(data, 'announcementMessage', 800) &&
+      isNumRange(data.totalQuota, 1, 5000) &&
+      isBoundedList(data.pathways, 10) &&
+      isBoundedList(data.classes, 30) &&
+      isBoundedList(data.schedules, 20) &&
+      isBoundedList(data.requirements, 25) &&
+      isBoundedList(data.documentTypes, 15) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPublicStats(data) {
+      return data.keys().hasAll([
+        'total', 'menunggu', 'diterima', 'perlu_perbaikan', 'ditolak', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'total', 'menunggu', 'diterima', 'perlu_perbaikan', 'ditolak', 'updatedAt'
+      ]) &&
+      data.total is int && data.total >= 0 && data.total <= 100000 &&
+      data.menunggu is int && data.menunggu >= 0 && data.menunggu <= 100000 &&
+      data.diterima is int && data.diterima >= 0 && data.diterima <= 100000 &&
+      data.perlu_perbaikan is int && data.perlu_perbaikan >= 0 && data.perlu_perbaikan <= 100000 &&
+      data.ditolak is int && data.ditolak >= 0 && data.ditolak <= 100000 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['lastNumber', 'updatedAt']) &&
+      data.keys().hasOnly(['lastNumber', 'updatedAt']) &&
+      data.lastNumber is int && data.lastNumber >= 0 && data.lastNumber <= 999999 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt']) &&
+      isStr(data.uid, 1, 128) &&
+      isStr(data.displayName, 0, 120) &&
+      isStr(data.email, 3, 160) &&
+      isOptStr(data, 'photoURL', 500) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'title', 'addedBy', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'name', 'title', 'addedBy', 'createdAt']) &&
+      isValidId(data.uid) &&
+      isStr(data.email, 3, 160) &&
+      isStr(data.name, 2, 120) &&
+      isStr(data.title, 0, 80) &&
+      isStr(data.addedBy, 1, 128) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+        'regNumber', 'ownerUid', 'academicYear', 'pathwayId', 'pathwayName',
+        'status', 'fullName', 'nisn', 'nik', 'gender', 'birthPlace', 'birthDate',
+        'religion', 'address', 'originSchool', 'reportAvgScore', 'distanceKm',
+        'achievementScore', 'selectionScore', 'selectionRank', 'fatherName',
+        'motherName', 'assignedClass', 'adminNote', 'verifiedBy', 'docCount',
+        'docValidCount', 'docRevisionCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'regNumber', 'ownerUid', 'academicYear', 'pathwayId', 'pathwayName',
+        'preferredClass', 'assignedClass', 'status', 'adminNote', 'verifiedBy',
+        'fullName', 'nisn', 'nik', 'kkNumber', 'gender', 'birthPlace', 'birthDate',
+        'religion', 'childOrder', 'siblingsCount', 'studentPhone', 'studentEmail',
+        'address', 'rtRw', 'village', 'district', 'city', 'postalCode', 'distanceKm',
+        'originSchool', 'originSchoolNpsn', 'graduationYear', 'reportAvgScore',
+        'achievementDesc', 'achievementScore', 'selectionScore', 'selectionRank',
+        'fatherName', 'fatherNik', 'fatherJob', 'fatherIncome', 'fatherPhone',
+        'motherName', 'motherNik', 'motherJob', 'motherIncome', 'motherPhone',
+        'guardianName', 'guardianJob', 'guardianPhone', 'kipNumber',
+        'docCount', 'docValidCount', 'docRevisionCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isStr(data.regNumber, 5, 40) && data.regNumber.matches('^[A-Z0-9\\-]+$') &&
+      isStr(data.ownerUid, 1, 128) &&
+      isStr(data.academicYear, 4, 20) &&
+      isStr(data.pathwayId, 1, 40) &&
+      isStr(data.pathwayName, 1, 80) &&
+      isOptStr(data, 'preferredClass', 40) &&
+      isStr(data.assignedClass, 0, 40) &&
+      data.status in ['menunggu', 'diterima', 'perlu_perbaikan', 'ditolak'] &&
+      isStr(data.adminNote, 0, 1000) &&
+      isStr(data.verifiedBy, 0, 120) &&
+      isStr(data.fullName, 2, 140) &&
+      isStr(data.nisn, 10, 10) && data.nisn.matches('^[0-9]{10}$') &&
+      isStr(data.nik, 16, 16) && data.nik.matches('^[0-9]{16}$') &&
+      isOptStr(data, 'kkNumber', 20) &&
+      data.gender in ['L', 'P'] &&
+      isStr(data.birthPlace, 2, 80) &&
+      isStr(data.birthDate, 10, 10) && data.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      isStr(data.religion, 1, 40) &&
+      isOptNumRange(data, 'childOrder', 1, 20) &&
+      isOptNumRange(data, 'siblingsCount', 0, 20) &&
+      isOptStr(data, 'studentPhone', 25) &&
+      isOptStr(data, 'studentEmail', 150) &&
+      isStr(data.address, 4, 300) &&
+      isOptStr(data, 'rtRw', 20) &&
+      isOptStr(data, 'village', 80) &&
+      isOptStr(data, 'district', 80) &&
+      isOptStr(data, 'city', 80) &&
+      isOptStr(data, 'postalCode', 10) &&
+      isNumRange(data.distanceKm, 0, 500) &&
+      isStr(data.originSchool, 2, 140) &&
+      isOptStr(data, 'originSchoolNpsn', 20) &&
+      isOptStr(data, 'graduationYear', 10) &&
+      isNumRange(data.reportAvgScore, 0, 100) &&
+      isOptStr(data, 'achievementDesc', 300) &&
+      isNumRange(data.achievementScore, 0, 100) &&
+      isNumRange(data.selectionScore, 0, 200) &&
+      data.selectionRank is int && data.selectionRank >= 0 && data.selectionRank <= 100000 &&
+      isStr(data.fatherName, 2, 120) &&
+      isOptStr(data, 'fatherNik', 20) &&
+      isOptStr(data, 'fatherJob', 80) &&
+      isOptStr(data, 'fatherIncome', 60) &&
+      isOptStr(data, 'fatherPhone', 25) &&
+      isStr(data.motherName, 2, 120) &&
+      isOptStr(data, 'motherNik', 20) &&
+      isOptStr(data, 'motherJob', 80) &&
+      isOptStr(data, 'motherIncome', 60) &&
+      isOptStr(data, 'motherPhone', 25) &&
+      isOptStr(data, 'guardianName', 120) &&
+      isOptStr(data, 'guardianJob', 80) &&
+      isOptStr(data, 'guardianPhone', 25) &&
+      isOptStr(data, 'kipNumber', 40) &&
+      data.docCount is int && data.docCount >= 0 && data.docCount <= 30 &&
+      data.docValidCount is int && data.docValidCount >= 0 && data.docValidCount <= 30 &&
+      data.docRevisionCount is int && data.docRevisionCount >= 0 && data.docRevisionCount <= 30 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidRegistrationDocument(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'docTypeId', 'docTypeName', 'fileName', 'mimeType',
+        'sizeBytes', 'fileData', 'externalUrl', 'status', 'note', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid', 'docTypeId', 'docTypeName', 'fileName', 'mimeType',
+        'sizeBytes', 'fileData', 'externalUrl', 'status', 'note', 'createdAt', 'updatedAt'
+      ]) &&
+      isStr(data.ownerUid, 1, 128) &&
+      isStr(data.docTypeId, 1, 50) &&
+      isStr(data.docTypeName, 1, 120) &&
+      isStr(data.fileName, 1, 180) &&
+      isStr(data.mimeType, 0, 80) &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5000000 &&
+      isSafeDocumentData(data.fileData) &&
+      isStr(data.externalUrl, 0, 500) &&
+      (data.externalUrl == '' || data.externalUrl.matches('^https?://.*$')) &&
+      data.status in ['menunggu', 'valid', 'perlu_perbaikan'] &&
+      isStr(data.note, 0, 400) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+        'regNumber', 'maskedNisn', 'fullName', 'originSchool', 'pathwayId',
+        'pathwayName', 'assignedClass', 'status', 'selectionScore', 'selectionRank',
+        'academicYear', 'note', 'published', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'regNumber', 'maskedNisn', 'fullName', 'originSchool', 'pathwayId',
+        'pathwayName', 'assignedClass', 'status', 'selectionScore', 'selectionRank',
+        'academicYear', 'note', 'published', 'updatedAt'
+      ]) &&
+      isStr(data.regNumber, 5, 40) && data.regNumber.matches('^[A-Z0-9\\-]+$') &&
+      isStr(data.maskedNisn, 0, 16) &&
+      isStr(data.fullName, 2, 140) &&
+      isStr(data.originSchool, 2, 140) &&
+      isStr(data.pathwayId, 1, 40) &&
+      isStr(data.pathwayName, 1, 80) &&
+      isStr(data.assignedClass, 0, 40) &&
+      data.status in ['menunggu', 'diterima', 'perlu_perbaikan', 'ditolak'] &&
+      isNumRange(data.selectionScore, 0, 200) &&
+      data.selectionRank is int && data.selectionRank >= 0 && data.selectionRank <= 100000 &&
+      isStr(data.academicYear, 4, 20) &&
+      isStr(data.note, 0, 400) &&
+      data.published is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'action', 'targetId', 'summary', 'createdAt']) &&
+      data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'targetId', 'summary', 'createdAt']) &&
+      isStr(data.actorUid, 1, 128) &&
+      isStr(data.actorEmail, 3, 160) &&
+      isStr(data.action, 2, 80) &&
+      isStr(data.targetId, 0, 80) &&
+      isStr(data.summary, 2, 400) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidBackupRecord(data) {
+      return data.keys().hasAll([
+        'label', 'createdByEmail', 'registrationsCount', 'announcementsCount', 'academicYear', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'label', 'createdByEmail', 'registrationsCount', 'announcementsCount', 'academicYear', 'createdAt'
+      ]) &&
+      isStr(data.label, 2, 140) &&
+      isStr(data.createdByEmail, 3, 160) &&
+      data.registrationsCount is int && data.registrationsCount >= 0 && data.registrationsCount <= 100000 &&
+      data.announcementsCount is int && data.announcementsCount >= 0 && data.announcementsCount <= 100000 &&
+      isStr(data.academicYear, 4, 20) &&
+      data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Public School Configuration (canonical doc: 'school')
+    // -------------------------------------------------------------------------
+    match /public_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'school';
+      allow list: if false;
+      allow create: if isVerified() && isValidId(configId) && configId == 'school' &&
+        isValidSchoolConfig(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isVerified() && isValidId(configId) && configId == 'school' &&
+        isValidSchoolConfig(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isVerified() && isValidId(configId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Public Non-PII Summary Stats (canonical doc: 'summary')
+    // -------------------------------------------------------------------------
+    match /public_stats/{statsId} {
+      allow get: if isValidId(statsId) && statsId == 'summary';
+      allow list: if false;
+      allow create: if isVerified() && isValidId(statsId) && statsId == 'summary' &&
+        isValidPublicStats(incoming()) && incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (incoming().total == 1 && incoming().menunggu == 1 && incoming().diterima == 0 && incoming().perlu_perbaikan == 0 && incoming().ditolak == 0)
+        );
+      allow update: if isVerified() && isValidId(statsId) && statsId == 'summary' &&
+        isValidPublicStats(incoming()) && incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['total', 'menunggu', 'updatedAt']) &&
+            incoming().total == existing().total + 1 &&
+            incoming().menunggu == existing().menunggu + 1
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['menunggu', 'perlu_perbaikan', 'updatedAt']) &&
+            existing().perlu_perbaikan >= 1 &&
+            incoming().menunggu == existing().menunggu + 1 &&
+            incoming().perlu_perbaikan == existing().perlu_perbaikan - 1
+          )
+        );
+      allow delete: if isVerified() && isValidId(statsId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Atomic Sequential Registration Number Counter
+    // -------------------------------------------------------------------------
+    match /counters/{counterId} {
+      allow get: if isVerified() && isValidId(counterId) && counterId == 'registration';
+      allow list: if false;
+      allow create: if isVerified() && isValidId(counterId) && counterId == 'registration' &&
+        isValidCounter(incoming()) && incoming().updatedAt == request.time && (
+          isAdmin() || incoming().lastNumber == 1
+        );
+      allow update: if isVerified() && isValidId(counterId) && counterId == 'registration' &&
+        isValidCounter(incoming()) && incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastNumber', 'updatedAt']) &&
+            incoming().lastNumber == existing().lastNumber + 1
+          )
+        );
+      allow delete: if isVerified() && isValidId(counterId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Private User Profiles (Zero RBAC Fields)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Committee Admin Registry (Strictly Admin Managed)
+    // -------------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(adminUid) &&
+        isValidAdminMember(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(adminUid) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Private Student Registrations (PII Protected)
+    // -------------------------------------------------------------------------
+    match /registrations/{regId} {
+      allow get: if isVerified() && isValidId(regId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerified() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerified() && isValidId(regId) &&
+        isValidRegistration(incoming()) &&
+        incoming().regNumber == regId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().status == 'menunggu' &&
+            incoming().assignedClass == '' &&
+            incoming().adminNote == '' &&
+            incoming().verifiedBy == '' &&
+            incoming().selectionScore == 0 &&
+            incoming().selectionRank == 0 &&
+            incoming().docValidCount == 0 &&
+            incoming().docRevisionCount == 0
+          )
+        );
+      allow update: if isVerified() && isValidId(regId) &&
+        isValidRegistration(incoming()) &&
+        incoming().regNumber == existing().regNumber &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Committee Admin override
+          isAdmin() ||
+          // Tier 2 Action A: Applicant updates own registration while editable (terminal state lock on diterima/ditolak)
+          (
+            existing().ownerUid == request.auth.uid &&
+            existing().status in ['menunggu', 'perlu_perbaikan'] &&
+            incoming().status == 'menunggu' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pathwayId', 'pathwayName', 'preferredClass', 'status',
+              'fullName', 'nisn', 'nik', 'kkNumber', 'gender', 'birthPlace', 'birthDate',
+              'religion', 'childOrder', 'siblingsCount', 'studentPhone', 'studentEmail',
+              'address', 'rtRw', 'village', 'district', 'city', 'postalCode', 'distanceKm',
+              'originSchool', 'originSchoolNpsn', 'graduationYear', 'reportAvgScore',
+              'achievementDesc', 'achievementScore',
+              'fatherName', 'fatherNik', 'fatherJob', 'fatherIncome', 'fatherPhone',
+              'motherName', 'motherNik', 'motherJob', 'motherIncome', 'motherPhone',
+              'guardianName', 'guardianJob', 'guardianPhone', 'kipNumber',
+              'docCount', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2 Action B: Applicant updates docCount after uploading/removing document
+          (
+            existing().ownerUid == request.auth.uid &&
+            existing().status in ['menunggu', 'perlu_perbaikan'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['docCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(regId) && isAdmin();
+
+      // -----------------------------------------------------------------------
+      // 6a. Requirement Documents Subcollection (Master Gate via Parent get())
+      // -----------------------------------------------------------------------
+      match /documents/{docId} {
+        allow get: if isVerified() && isValidId(regId) && isValidId(docId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/registrations/$(regId)).data.ownerUid == request.auth.uid
+        );
+        allow list: if isVerified() && isValidId(regId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/registrations/$(regId)).data.ownerUid == request.auth.uid
+        );
+        allow create: if isVerified() && isValidId(regId) && isValidId(docId) &&
+          isValidRegistrationDocument(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/registrations/$(regId)) && (
+            isAdmin() ||
+            (
+              incoming().ownerUid == request.auth.uid &&
+              incoming().status == 'menunggu' &&
+              incoming().note == '' &&
+              get(/databases/$(database)/documents/registrations/$(regId)).data.ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/registrations/$(regId)).data.status in ['menunggu', 'perlu_perbaikan']
+            )
+          );
+        allow update: if isVerified() && isValidId(regId) && isValidId(docId) &&
+          isValidRegistrationDocument(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Tier 1: Admin verification & edits
+            isAdmin() ||
+            // Tier 2: Applicant replaces own uploaded document while editable
+            (
+              existing().ownerUid == request.auth.uid &&
+              incoming().status == 'menunggu' &&
+              incoming().note == '' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'fileName', 'mimeType', 'sizeBytes', 'fileData', 'externalUrl', 'status', 'note', 'updatedAt'
+              ]) &&
+              get(/databases/$(database)/documents/registrations/$(regId)).data.ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/registrations/$(regId)).data.status in ['menunggu', 'perlu_perbaikan']
+            )
+          );
+        allow delete: if isVerified() && isValidId(regId) && isValidId(docId) && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/registrations/$(regId)).data.ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/registrations/$(regId)).data.status in ['menunggu', 'perlu_perbaikan']
+          )
+        );
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Public Sanitized Announcements (Zero Sensitive PII)
+    // -------------------------------------------------------------------------
+    match /announcements/{regNumber} {
+      allow get: if isValidId(regNumber) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerified() && isValidId(regNumber) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().regNumber == regNumber &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() && isValidId(regNumber) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().regNumber == existing().regNumber &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isVerified() && isValidId(regNumber) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Immutable Committee Audit Logs (Admin Only)
+    // -------------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isAdmin();
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Backup History Records (Admin Only)
+    // -------------------------------------------------------------------------
+    match /backups/{backupId} {
+      allow get: if isVerified() && isValidId(backupId) && isAdmin();
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(backupId) &&
+        isValidBackupRecord(incoming()) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(backupId) && isAdmin();
+    }
+  }
+}

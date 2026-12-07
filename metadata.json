@@ -1,0 +1,6 @@
+{
+  "name": "Portal PPDB Online",
+  "description": "Sistem Penerimaan Peserta Didik Baru (PPDB) online dengan pendaftaran calon siswa, unggah dan verifikasi dokumen, seleksi otomatis, pengumuman, cetak bukti, ekspor Excel/PDF, pengaturan sekolah dinamis, serta backup data cloud.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
